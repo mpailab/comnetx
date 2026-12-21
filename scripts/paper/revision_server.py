@@ -154,8 +154,8 @@ def environment(device):
     if device == "cuda":
         import torch
         require(torch.cuda.is_available(), "No CUDA device. Check GPU allocation and CUDA_VISIBLE_DEVICES.")
-        env.update(gpu=torch.cuda.get_device_name(0), cuda=torch.version.cuda,
-                   visible=os.environ.get("CUDA_VISIBLE_DEVICES"))
+        props = torch.cuda.get_device_properties(0)
+        env.update(gpu=props.name, gpu_memory_bytes=props.total_memory, cuda=torch.version.cuda)
     return env
 
 
@@ -194,6 +194,13 @@ def open_campaign(out, config):
     if path.exists():
         state = read_json(path)
         changed = [k for k, v in config.items() if state["config"].get(k) != v]
+        if "environment" in changed:
+            before, after = state["config"]["environment"], config["environment"]
+            keys = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
+            if before.get("host") != after.get("host"):
+                raise ValueError(f"Campaign started on {before['host']}, now on {after['host']}. "
+                                 f"Resubmit with --slurm --node {before['host'].split('.')[0]}.")
+            changed[changed.index("environment")] = "environment: " + ", ".join(keys)
         require(not changed, f"Campaign changed ({', '.join(changed)}). Use a fresh --output-dir.")
         require(list(state["completed"]) == config["jobs"][:len(state["completed"])],
                 "Unexpected order of completed jobs")
@@ -249,6 +256,7 @@ def validate(job, path, config):
         growth.validate(row, job)
         require(row["runtime"]["device"] == config["environment"]["device"] and
                 row["runtime"]["host"] == config["environment"]["host"] and
+                row["runtime"]["gpu"] == config["environment"].get("gpu") and
                 all(config["inputs"].get(k) == v for k, v in row["inputs"].items()),
                 f"{job}: unexpected device, host or input")
     elif job == "profile":
@@ -358,6 +366,14 @@ def run(args, lock):
         prepare_snap(args.snap_dir)
     if state.get("status") == "complete":
         print("Verified completed campaign. No measurements will be repeated.")
+    else:
+        # Slurm may renumber a GPU on resubmission. Keep this identifier
+        # with the allocation, while checking host, GPU model and memory.
+        state.setdefault("allocations", []).append(dict(
+            started_utc=utc(), completed_before=len(state["completed"]),
+            slurm_job_id=os.environ.get("SLURM_JOB_ID"),
+            visible=os.environ.get("CUDA_VISIBLE_DEVICES"),
+        ))
     for index, job in enumerate(jobs, start=1):
         if job in state["completed"]:
             continue

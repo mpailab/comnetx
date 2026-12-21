@@ -79,6 +79,67 @@ class _ScriptedOptimizer(Optimizer):
         return torch.as_tensor(output, dtype=torch.long)
 
 
+@pytest.mark.parametrize("device", ["cpu"] + (["cuda"] if torch.cuda.is_available() else []))
+def test_coo_quotient_matches_product_for_restricted_weighted_graph(device):
+    # Nonconsecutive vertices, a cut edge, a loop, both orientations,
+    # duplicate coordinates, two atoms joined by multiple edges, an isolate.
+    adj = torch.sparse_coo_tensor(
+        [[0, 1, 1, 1, 3, 3, 5, 5], [1, 1, 5, 5, 1, 5, 1, 3]],
+        [9., 3., 2., 1., 1., 2., 4., 1.], (8, 8),
+    ).coalesce()
+    vertices = torch.tensor([1, 3, 5, 7])
+    inverse = torch.tensor([1, 1, 0, 2])
+    pattern = sparse.tensor(torch.stack([inverse, vertices]), (3, 8), adj.dtype)
+    expected = Optimizer.aggregate(adj, pattern).coalesce()
+    mask = torch.zeros(8, dtype=torch.bool, device=device)
+    mask[vertices.to(device)] = True
+    restricted = Optimizer._restrict_adjacency(adj.to(device), mask)
+    result = Optimizer._contract_coo(restricted, vertices.to(device), inverse.to(device), 3)
+    assert result.is_coalesced() and result.device == restricted.device
+    assert result.shape == expected.shape and result.dtype == adj.dtype
+    assert torch.equal(result.indices().cpu(), expected.indices())
+    assert torch.equal(result.values().cpu(), expected.values())
+
+
+def test_coo_quotient_preserves_large_indices_and_empty_graphs():
+    n = 270013
+    vertices = torch.tensor([1, n - 1])
+    inverse = torch.tensor([0, 1])
+    empty = torch.sparse_coo_tensor(size=(n, n)).coalesce()
+    result = Optimizer._contract_coo(empty, vertices, inverse, 2)
+    assert result.shape == (2, 2) and result._nnz() == 0
+    ids = torch.arange(n)
+    coords = torch.tensor([[0, n - 1], [1, n - 1]])
+    adj = torch.sparse_coo_tensor(coords, [1., 2.], (n, n)).coalesce()
+    result = Optimizer._contract_coo(adj, ids, ids, n)
+    assert torch.equal(result.indices(), coords)
+    assert torch.equal(result.values(), adj.values())
+
+
+def test_coo_updates_avoid_sparse_products_at_every_level(monkeypatch):
+    initial = torch.tensor([[0, 0, 2, 2, 4, 4], [0, 0, 0, 0, 4, 4],
+                            [0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0]])
+    def run(direct):
+        opt = _ScriptedOptimizer(
+            _graph(), communities=initial.clone(), subcoms_depth=4,
+            outputs=[lambda size: torch.arange(size) // 2] * 4,
+            use_coo_quotient=direct,
+        )
+        opt.run(torch.tensor([False, True, False, False, False, False]))
+        return opt
+
+    expected = run(False)
+    def forbidden(*args):
+        raise AssertionError("unexpected sparse product")
+
+    monkeypatch.setattr(torch.sparse, "mm", forbidden)
+    actual = run(True)
+    assert len(actual.seen_adjacencies) == 4
+    for old, new in zip(expected.seen_adjacencies, actual.seen_adjacencies):
+        assert torch.equal(old, new)
+    assert torch.equal(actual.coms, expected.coms)
+
+
 @pytest.mark.unit
 @pytest.mark.short
 def test_parent_quotient_handles_adversarial_backend_and_keeps_boundaries():

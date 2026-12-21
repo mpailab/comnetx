@@ -64,6 +64,7 @@ def _settings(job_id):
                 method="full" if depth is None else "ComNetX", L=depth, r=radius,
                 detector="leidenalg", seed=1, iterations=2, resolution=1.0,
                 initial_partition="singletons", cpu_threads=1,
+                quotient=None if depth is None else "coo_endpoint_sum",
                 detector_init="previous full partition" if depth is None else "quotient singletons",
                 timing="sum over all batches including batch 1, time_s excludes adapter conversion, "
                        "processing_s includes it, CUDA synchronized at timing boundaries")
@@ -118,6 +119,7 @@ def _measure(job_id, paths_config, device):
         smart_neighborhood_step=0 if radius is None else radius,
         verbose=0, use_gpu=(device == "cuda"), aggregation_mode="sum",
         resolution=1.0, cache_dir=None, ground_truth_metrics=True, record_timing=True,
+        use_coo_quotient=settings["quotient"] == "coo_endpoint_sum",
     )
     return dict(job_id=job_id, settings=settings, runtime=runtime, inputs=hashes,
                 records=records, summary=_metrics(records, q))
@@ -180,7 +182,7 @@ def summarize(folder):
             raise ValueError(f"{job_id}: incompatible runtime or inputs in growth study")
         groups.setdefault((graph, q), []).append(dict(
             job_id=job_id, dataset=graph, protocol=f"0:{q}", method=record["settings"]["method"],
-            L=depth, r=radius, **record["summary"]))
+            L=depth, r=radius, quotient=record["settings"]["quotient"], **record["summary"]))
 
     rows = []
     for group in groups.values():
@@ -202,7 +204,8 @@ def summarize(folder):
 
     columns = ("job_id", "dataset", "protocol", "method", "L", "r", "Q", "NMI", "time_s",
                "delta_Q", "delta_NMI", "speedup_vs_full", "pareto_Q_time", "pareto_NMI_time",
-               "processing_s", "conversion_s", "speedup_with_conversion", "pareto_Q_processing")
+               "processing_s", "conversion_s", "speedup_with_conversion", "pareto_Q_processing",
+               "quotient")
     for name, data in (("results", rows), ("pareto", [p for p in rows if p.get("pareto_Q_time")])):
         with (folder / f"{name}.csv").open("w", newline="") as stream:
             writer = csv.DictWriter(stream, fieldnames=columns)

@@ -948,6 +948,7 @@ def _run_optimizer_modes(
     batches_iter,
     config: _LaunchConfig,
     record_timing: bool = False,
+    use_coo_quotient: bool = False,
 ):
     """
     Run smart, naive, and raw modes through the shared Optimizer pipeline.
@@ -990,6 +991,7 @@ def _run_optimizer_modes(
                 use_gpu=config.use_gpu,
                 aggregation_mode=config.aggregation_mode,
                 resolution=config.resolution,
+                use_coo_quotient=use_coo_quotient,
             )
 
             if config.init_batch_number is not None:
@@ -1105,7 +1107,8 @@ def dynamic_launch(ds, batches_strategy,
                     resolution: float = 1.0,
                     cache_dir: str | PathLike | None = None,
                     ground_truth_metrics: bool = False,
-                    record_timing: bool = False):
+                    record_timing: bool = False,
+                    use_coo_quotient: bool = False):
     """
     Launch community detection experiments for static and dynamic graph batches.
 
@@ -1140,6 +1143,9 @@ def dynamic_launch(ds, batches_strategy,
     record_timing : bool
         In Optimizer modes, also retain conversion and gross processing times.
         Synchronize CUDA at processing boundaries and before Leiden transfers.
+    use_coo_quotient : bool
+        For local updates, sum edges by atom pair instead of multiplying
+        sparse matrices. This leaves the bootstrap and full runs unchanged.
 
     Returns
     -------
@@ -1181,7 +1187,8 @@ def dynamic_launch(ds, batches_strategy,
         results, last_partition = _run_dynamic_backend(_iter_adjacency_batches(ds.adj), config)
     else:
         results, last_partition = _run_optimizer_modes(
-            ds, _iter_adjacency_batches(ds.adj), config, record_timing=record_timing
+            ds, _iter_adjacency_batches(ds.adj), config, record_timing=record_timing,
+            use_coo_quotient=use_coo_quotient,
         )
 
     if results:

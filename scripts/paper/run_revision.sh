@@ -19,6 +19,15 @@ fi
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 if [[ "${1:-}" == --slurm ]]; then
   shift
+  node_args=(--nodes=1)
+  if [[ "${1:-}" == --node ]]; then
+    [[ "${2:-}" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || {
+      echo "Use --slurm --node followed by one Slurm node name." >&2
+      exit 2
+    }
+    node_args+=("--nodelist=$2")
+    shift 2
+  fi
   root=$PWD
   image="${COMNETX_IMAGE:-${root%/*}/enroot/comnetx_latest.sqsh}"
   [[ "$image" == /* && -r "$image" && -f "$image" ]] || {
@@ -36,7 +45,7 @@ if [[ "${1:-}" == --slurm ]]; then
   fi
   # Slurm assigns the visible GPU. Discard manual overrides from the login shell.
   unset CUDA_VISIBLE_DEVICES
-  job=$(sbatch --parsable --job-name=comnetx-revision --nodes=1 --ntasks=1 \
+  job=$(sbatch --parsable --job-name=comnetx-revision "${node_args[@]}" --ntasks=1 \
     --gpus=1 --cpus-per-task=4 --mem=32G --time=06:00:00 \
     --chdir="$root" --output="$root/revision-%j.log" \
     "$root/scripts/paper/run_revision.sh" --slurm-worker "$root" "$image" "$commit" "$@")
@@ -48,7 +57,7 @@ fi
 export PYTHONOPTIMIZE=0 PYTHONNOUSERSITE=1
 unset PYTHONPATH PYTHONHOME
 if [[ "${1:-}" == --help || "${1:-}" == -h ]]; then
-  echo "From a Slurm login node: bash scripts/paper/run_revision.sh --slurm [options]"
+  echo "From a Slurm login node: bash scripts/paper/run_revision.sh --slurm [--node NAME] [options]"
   exec "${PYTHON_BIN:-python3}" scripts/paper/revision_server.py --help
 fi
 

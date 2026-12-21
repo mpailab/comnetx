@@ -27,6 +27,9 @@ def test_plan():
             assert len(variants) == 13
             assert all(grid._settings(j)["loader_key"] == str(q) for j in variants)
             assert all(grid._settings(j)["protocol"] == f"0:{q}" for j in variants)
+            for j in variants:
+                expected = None if j.endswith("-full") else "coo_endpoint_sum"
+                assert grid._settings(j)["quotient"] == expected
             assert f"{dataset}-{q}-L3-r1" in variants
 
 
@@ -107,6 +110,22 @@ def test_resume_and_corruption(tmp_path):
         server.open_campaign(tmp_path, config)
 
 
+def test_resume_requires_same_host_gpu_and_sources(tmp_path):
+    env = dict(host="cn36.sc.test", device="cuda", gpu="model", gpu_memory_bytes=1024)
+    config = dict(environment=env, jobs=[], sources={"optimizer.py": "old"})
+    server.open_campaign(tmp_path, config)
+    for field, value, message in [
+        ("host", "cn08.sc.test", "--slurm --node cn36"),
+        ("gpu", "other", "environment: gpu"),
+        ("gpu_memory_bytes", 512, "environment: gpu_memory_bytes"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            server.open_campaign(tmp_path, dict(config, environment={**env, field: value}))
+    with pytest.raises(ValueError, match="sources"):
+        server.open_campaign(tmp_path, dict(config, sources={"optimizer.py": "new"}))
+    assert server.read_json(tmp_path / "campaign.json")["config"] == config
+
+
 def test_runner_resumes_only_unfinished_tasks(monkeypatch, tmp_path):
     out = tmp_path / "campaign"
     out.mkdir()
@@ -131,14 +150,19 @@ def test_runner_resumes_only_unfinished_tasks(monkeypatch, tmp_path):
         return {"files": {f.name: server.digest(f)}, "wall_seconds": 1}
 
     monkeypatch.setattr(server, "execute", execute)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
     with pytest.raises(RuntimeError, match="interrupted"):
         server.run(args, None)
     assert not (tmp_path / "campaign.zip").exists()
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "3")
     server.run(args, None)
     server.run(args, None)
     assert calls == [("example", False), ("profile", False), ("profile", True)]
     with ZipFile(tmp_path / "campaign.zip") as archive:
-        assert json.loads(archive.read("campaign.json"))["status"] == "complete"
+        state = json.loads(archive.read("campaign.json"))
+        assert state["status"] == "complete"
+        assert [(a["visible"], a["completed_before"]) for a in state["allocations"]] == [
+            ("1", 0), ("3", 1)]
 
 
 def test_shell_help(tmp_path):
@@ -199,7 +223,8 @@ def test_cuda_timer_boundaries_without_gpu(monkeypatch):
     assert rows[0]["processing_s"] == 1.
 
 
-def test_submit_without_host_python_and_run_spooled_script(tmp_path, monkeypatch):
+@pytest.mark.parametrize("node", [[], ["--node", "cn36"]])
+def test_submit_without_host_python_and_run_spooled_script(tmp_path, monkeypatch, node):
     import os
     import shutil
 
@@ -249,16 +274,21 @@ def test_submit_without_host_python_and_run_spooled_script(tmp_path, monkeypatch
         fi
         exec /bin/bash "$@"
     """)
-    result = subprocess.run(["/bin/bash", script, "--slurm", "--only", "growth"],
+    forwarded = ["--paths-config", "datasets-info/paths/msu270.json",
+                 "--output-dir", "output/revision-server-coo"]
+    result = subprocess.run(["/bin/bash", script, "--slurm", *node, *forwarded],
                             cwd=tmp_path, capture_output=True, text=True, check=True)
     assert "revision-123.log" in result.stdout
-    assert "--gpus=1" in (spool / "sbatch.args").read_text().splitlines()
+    submission = (spool / "sbatch.args").read_text().splitlines()
+    assert "--gpus=1" in submission and "--nodes=1" in submission
+    assert [s for s in submission if s.startswith("--nodelist=")] == (
+        ["--nodelist=cn36"] if node else [])
     args = (spool / "srun.args").read_text().splitlines()
     assert f"--container-image={image.resolve()}" in args
     assert f"--container-mounts={root.resolve()}:{root.resolve()}" in args
     assert f"--container-workdir={root.resolve()}" in args
     assert (spool / "run").read_text().splitlines() == [
-        str(root.resolve()), "a"*40, "6", "scripts/paper/run_revision.sh", "--only", "growth"]
+        str(root.resolve()), "a"*40, "6", "scripts/paper/run_revision.sh", *forwarded]
 
 
 def test_detached_revision_without_git_in_container(tmp_path, monkeypatch):

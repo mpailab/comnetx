@@ -21,7 +21,8 @@ class Optimizer:
                  verbose: int = 0,
                  use_gpu: bool = False,
                  aggregation_mode: str = "normalized",
-                 resolution: float = 1.0):
+                 resolution: float = 1.0,
+                 use_coo_quotient: bool = False):
         """
 
 
@@ -38,11 +39,15 @@ class Optimizer:
             weights between communities. This parameter only controls feature
             aggregation: "sum" keeps per-community feature sums, while
             "normalized" divides them by community size.
+        use_coo_quotient : bool
+            Build local quotient graphs by relabeling COO edge endpoints
+            and summing duplicate entries on the graph's device.
         """
        
         self.size = adj_matrix.size()
         self.nodes_num = adj_matrix.size()[0]            
         self.subcoms_depth = subcoms_depth
+        self.use_coo_quotient = use_coo_quotient
 
         # If GPU mode is requested and CUDA is available, keep all
         # optimizer state on CUDA.
@@ -510,6 +515,26 @@ class Optimizer:
         return torch.sparse.mm(pattern, torch.sparse.mm(adj, pattern.t()))
 
     @staticmethod
+    def _contract_coo(
+        restricted: torch.Tensor,
+        vertices: torch.Tensor,
+        inverse: torch.Tensor,
+        num_atoms: int,
+    ) -> torch.Tensor:
+        """Compute P A P^T for disjoint atoms on the restricted adjacency.
+
+        Both endpoints of every retained edge belong to vertices. Mapping
+        them to atom IDs and coalescing sums each ordered pair, including
+        self-loops, without sparse matrix products or a dense adjacency.
+        """
+        atom = inverse.new_empty(restricted.size(0))
+        atom[vertices] = inverse
+        return torch.sparse_coo_tensor(
+            atom[restricted.indices()], restricted.values(), (num_atoms, num_atoms),
+            device=restricted.device,
+        ).coalesce()
+
+    @staticmethod
     def cut_by_partition(
         adj: torch.Tensor,
         node_mask: torch.Tensor,
@@ -823,14 +848,16 @@ class Optimizer:
                 profile["reset_time"] += reset_time
 
             phase_start = profile_clock()
-            aggr_idx = torch.stack((inverse, ext_nodes))
-            aggr_adj_ptn = sparse.tensor(
-                aggr_idx,
-                (n, self.nodes_num),
-                level_adj.dtype,
-            )
-            aggr_adj = self.aggregate(level_adj, aggr_adj_ptn)
-            del aggr_adj_ptn
+            if self.use_coo_quotient:
+                aggr_adj = self._contract_coo(level_adj, ext_nodes, inverse, n)
+            else:
+                aggr_adj_ptn = sparse.tensor(
+                    torch.stack((inverse, ext_nodes)),
+                    (n, self.nodes_num),
+                    level_adj.dtype,
+                )
+                aggr_adj = self.aggregate(level_adj, aggr_adj_ptn)
+                del aggr_adj_ptn
 
             aggr_features = None
             if needs_features:
