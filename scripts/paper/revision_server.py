@@ -163,14 +163,26 @@ def hashes(files):
     return {str(f.resolve()): digest(f) for f in files}
 
 
+def checkout_commit():
+    # A detached checkout can be verified even if Git is absent from the image.
+    head = ROOT / ".git" / "HEAD"
+    commit = head.read_text().strip() if head.is_file() else ""
+    if len(commit) != 40 or any(char not in "0123456789abcdef" for char in commit):
+        commit = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], cwd=ROOT,
+                                capture_output=True, text=True).stdout.strip()
+    require(commit, "Cannot determine Git revision. Run from a repository checkout.")
+    expected = os.environ.get("COMNETX_EXPECTED_COMMIT")
+    require(not expected or expected == commit, "Checkout changed after submission. Resubmit the job.")
+    return commit
+
+
 def identity(args):
     paths, files = resolve_paths(args.paths_config, args.only)
     args.paths_config = paths
     print("Dataset paths:", paths)
     # No server solver is run in the coordinator.
     device = "cpu" if args.only == "m5" else args.device
-    commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-    require(commit, "Cannot determine Git revision. Run from a repository checkout.")
+    commit = checkout_commit()
     return dict(schema=1, git_commit=commit, only=args.only, jobs=plan(args.only),
                 environment=environment(device), sources=sources(), paths_sha256=digest(paths),
                 inputs=hashes(files), snap={} if args.only == "growth" else

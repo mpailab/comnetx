@@ -113,6 +113,8 @@ execution, and output files.
 ## Growth sweep and CPU replays
 
 Run the six-graph Leiden parameter sweep and the CPU replays sequentially on
-the same server with `bash scripts/paper/run_revision.sh`. The script resumes
+the same server. On a Slurm login node use `bash scripts/paper/run_revision.sh --slurm`
+to submit a container job. Inside an existing allocation with the image
+already running, omit `--slurm`. The script resumes
 verified jobs and produces `output/revision-server.zip`. See the
 [server instructions and timing definitions](docs/revision-server-ru.md).

@@ -197,3 +197,78 @@ def test_cuda_timer_boundaries_without_gpu(monkeypatch):
     assert events == ["sync", "clock", "detector", "store", "sync", "clock", "score"]
     assert rows[0]["time"] == .75 and rows[0]["conversion_s"] == .25
     assert rows[0]["processing_s"] == 1.
+
+
+def test_submit_without_host_python_and_run_spooled_script(tmp_path, monkeypatch):
+    import os
+    import shutil
+
+    root = tmp_path / "comnetx-s2cag"
+    (root / "scripts/paper").mkdir(parents=True)
+    script = root / "scripts/paper/run_revision.sh"
+    shutil.copy2(ROOT / "scripts/paper/run_revision.sh", script)
+    image = tmp_path / "enroot/comnetx_latest.sqsh"
+    image.parent.mkdir()
+    image.touch()
+    spool = tmp_path / "spool"
+    spool.mkdir()
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    monkeypatch.setenv("PATH", str(tools) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    monkeypatch.setenv("PYTHON_BIN", "/invalid/login-node-python")
+    monkeypatch.delenv("COMNETX_IMAGE", raising=False)
+    monkeypatch.setenv("SPOOL", str(spool))
+
+    def tool(name, text):
+        file = tools / name
+        file.write_text("#!/bin/bash\nset -eu\n" + text)
+        file.chmod(0o755)
+
+    tool("git", "echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    tool("sbatch", """
+        test -z "${CUDA_VISIBLE_DEVICES+x}"
+        printf '%s\\n' "$@" >"$SPOOL/sbatch.args"
+        while [[ $1 == --* ]]; do shift; done
+        cp "$1" "$SPOOL/slurm_script"
+        shift
+        cd "$SPOOL"
+        SLURM_JOB_ID=123 CUDA_VISIBLE_DEVICES=6 bash slurm_script "$@" >job.log
+        echo '123;cluster'
+    """)
+    tool("srun", """
+        printf '%s\\n' "$@" >"$SPOOL/srun.args"
+        while [[ $1 == --* ]]; do shift; done
+        exec "$@"
+    """)
+    # Replace only the container command in the fixture with a recorder.
+    tool("bash", """
+        if [[ $1 == scripts/paper/run_revision.sh ]]; then
+            printf '%s\\n' "$PWD" "$COMNETX_EXPECTED_COMMIT" "$CUDA_VISIBLE_DEVICES" "$@" >"$SPOOL/run"
+            exit 0
+        fi
+        exec /bin/bash "$@"
+    """)
+    result = subprocess.run(["/bin/bash", script, "--slurm", "--only", "growth"],
+                            cwd=tmp_path, capture_output=True, text=True, check=True)
+    assert "revision-123.log" in result.stdout
+    assert "--gpus=1" in (spool / "sbatch.args").read_text().splitlines()
+    args = (spool / "srun.args").read_text().splitlines()
+    assert f"--container-image={image.resolve()}" in args
+    assert f"--container-mounts={root.resolve()}:{root.resolve()}" in args
+    assert f"--container-workdir={root.resolve()}" in args
+    assert (spool / "run").read_text().splitlines() == [
+        str(root.resolve()), "a"*40, "6", "scripts/paper/run_revision.sh", "--only", "growth"]
+
+
+def test_detached_revision_without_git_in_container(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "ROOT", tmp_path)
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setenv("COMNETX_EXPECTED_COMMIT", "a"*40)
+    head = tmp_path / ".git/HEAD"
+    head.parent.mkdir()
+    head.write_text("a"*40 + "\n")
+    assert server.checkout_commit() == "a"*40
+    head.write_text("b"*40 + "\n")
+    with pytest.raises(ValueError, match="changed after submission"):
+        server.checkout_commit()
