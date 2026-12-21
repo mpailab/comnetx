@@ -754,6 +754,8 @@ def _run_optimizer_batch(
         )
         opt.set_communities(communities=coms.unsqueeze(0), replace_subcoms_depth=True)
 
+    if getattr(opt, "synchronize_leiden", False):
+        torch.cuda.synchronize(opt.runtime_device())
     time_e = time.perf_counter()
     conversion_time_e = opt.conversion_time
 
@@ -945,6 +947,7 @@ def _run_optimizer_modes(
     ds,
     batches_iter,
     config: _LaunchConfig,
+    record_timing: bool = False,
 ):
     """
     Run smart, naive, and raw modes through the shared Optimizer pipeline.
@@ -1025,12 +1028,20 @@ def _run_optimizer_modes(
                 return_mask=(config.mode == "smart"),
             )
 
+        if record_timing:
+            conversion_before = opt.conversion_time
+            opt.synchronize_leiden = opt.runtime_device().type == "cuda"
+            if opt.synchronize_leiden:
+                torch.cuda.synchronize(opt.runtime_device())
         measured_time = _run_optimizer_batch(opt, config, affected_nodes_mask)
         mod = _optimizer_modularity(opt, config.resolution, ds.is_directed)
         _print_optimizer_batch_result(config, opt, mod, measured_time)
 
         results.append({"modularity": mod, "time": measured_time})
-    
+        if record_timing:
+            conversion = opt.conversion_time - conversion_before
+            results[-1].update(conversion_s=conversion, processing_s=measured_time + conversion)
+
     last_partition = opt.coms[0]
     return results, last_partition
 
@@ -1093,7 +1104,8 @@ def dynamic_launch(ds, batches_strategy,
                     aggregation_mode: str = "sum",
                     resolution: float = 1.0,
                     cache_dir: str | PathLike | None = None,
-                    ground_truth_metrics: bool = False):
+                    ground_truth_metrics: bool = False,
+                    record_timing: bool = False):
     """
     Launch community detection experiments for static and dynamic graph batches.
 
@@ -1125,6 +1137,9 @@ def dynamic_launch(ds, batches_strategy,
         Resolution parameter used by Leiden and modularity reporting.
     cache_dir : str | os.PathLike | None
         Optional directory for cached initial partitions.
+    record_timing : bool
+        In Optimizer modes, also retain conversion and gross processing times.
+        Synchronize CUDA at processing boundaries and before Leiden transfers.
 
     Returns
     -------
@@ -1165,7 +1180,9 @@ def dynamic_launch(ds, batches_strategy,
     elif config.mode == "dynamic":
         results, last_partition = _run_dynamic_backend(_iter_adjacency_batches(ds.adj), config)
     else:
-        results, last_partition = _run_optimizer_modes(ds, _iter_adjacency_batches(ds.adj), config)
+        results, last_partition = _run_optimizer_modes(
+            ds, _iter_adjacency_batches(ds.adj), config, record_timing=record_timing
+        )
 
     if results:
         full_adj = _compute_full_adj(ds.adj)

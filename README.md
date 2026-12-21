@@ -109,3 +109,10 @@ The script creates its own Python environment on the first launch, runs the
 confirmatory series directly, and writes validated comparisons automatically.
 See [server instructions](docs/s2cag-paired-reruns-ru.md) for paths, background
 execution, and output files.
+
+## Growth sweep and CPU replays
+
+Run the six-graph Leiden parameter sweep and the CPU replays sequentially on
+the same server with `bash scripts/paper/run_revision.sh`. The script resumes
+verified jobs and produces `output/revision-server.zip`. See the
+[server instructions and timing definitions](docs/revision-server-ru.md).

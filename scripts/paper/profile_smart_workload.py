@@ -61,12 +61,11 @@ def elapsed(start: float, device: torch.device) -> float:
 
 
 def current_rss_mb() -> float:
-    # Linux reports kilobytes, macOS bytes. Keep a conservative fallback so
-    # local dry runs remain interpretable.
+    # ru_maxrss is a process high-water mark: bytes on macOS, KiB on Linux.
+    # Units depend on the platform, never on how large the process happens to be.
     rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    if rss > 10_000_000_000:
-        return rss / (1024.0 * 1024.0)
-    return rss / 1024.0
+    divisor = 1024.0 * 1024.0 if sys.platform == "darwin" else 1024.0
+    return rss / divisor
 
 
 def cuda_memory(device: torch.device) -> dict[str, float | None]:

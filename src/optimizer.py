@@ -76,6 +76,7 @@ class Optimizer:
         )
 
         self.verbose = verbose
+        self.synchronize_leiden = False
         self.conversion_time = 0.0
         self.last_timing_info = None
         self.last_run_profile = None
@@ -444,6 +445,9 @@ class Optimizer:
                 res = rough_prgpt(adj, refine=refine, timing_info=timing_info)
             elif self.method == "leidenalg":
                 from baselines.leiden import leidenalg_partition
+                if self.synchronize_leiden and adj.device.type == "cuda":
+                    # Finish constructing the quotient before timing its CPU transfer.
+                    torch.cuda.synchronize(adj.device)
                 res = leidenalg_partition(
                     adj,
                     init_partition=labels,
