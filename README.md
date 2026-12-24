@@ -37,6 +37,11 @@ contains an earlier development snapshot. Use the linked source ZIP for the subm
 
 ## Quick Start
 
+For the additional IEEE Access experiments on existing graphs, run
+`bash scripts/paper/run_maintenance.sh` from the prepared Slurm checkout.
+The [server guide](docs/maintenance-server-ru.md) describes the depth and radius
+grid, paired controls, input files, timings and recovery from interruptions.
+
 Start the dev container service:
 
 ```bash

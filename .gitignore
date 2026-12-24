@@ -215,3 +215,4 @@ s2cag-run.log
 # Server revision campaigns and raw SNAP downloads.
 revision-run.log
 revision-[0-9]*.log
+maintenance-[0-9]*.log
